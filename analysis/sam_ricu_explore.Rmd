@@ -1,0 +1,53 @@
+---
+title: "RICU Explore"
+author: "Jalen Brunson"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+# One-time install
+install.packages("ricu")
+install.packages(
+  c("mimic.demo", "eicu.demo"),
+  repos = "https://eth-mds.github.io/physionet-demo"
+)
+```
+
+```{r}
+library(ricu)
+```
+
+```{r}
+# Hospital-level tables (MIMIC-IV hosp equivalents)
+patients           <- as.data.frame(mimic_demo$patients)
+admissions         <- as.data.frame(mimic_demo$admissions)
+transfers          <- as.data.frame(mimic_demo$transfers)
+labevents          <- as.data.frame(mimic_demo$labevents)
+prescriptions      <- as.data.frame(mimic_demo$prescriptions)
+microbiologyevents <- as.data.frame(mimic_demo$microbiologyevents)
+diagnoses_icd      <- as.data.frame(mimic_demo$diagnoses_icd)
+procedures_icd     <- as.data.frame(mimic_demo$procedures_icd)
+services           <- as.data.frame(mimic_demo$services)
+d_labitems         <- as.data.frame(mimic_demo$d_labitems)
+d_icd_diagnoses    <- as.data.frame(mimic_demo$d_icd_diagnoses)
+d_icd_procedures   <- as.data.frame(mimic_demo$d_icd_procedures)
+
+# ICU-level tables (MIMIC-IV icu equivalents)
+icustays           <- as.data.frame(mimic_demo$icustays)
+chartevents        <- as.data.frame(mimic_demo$chartevents)
+inputevents_cv     <- as.data.frame(mimic_demo$inputevents_cv)
+inputevents_mv     <- as.data.frame(mimic_demo$inputevents_mv)
+outputevents       <- as.data.frame(mimic_demo$outputevents)
+procedureevents_mv <- as.data.frame(mimic_demo$procedureevents_mv)
+datetimeevents     <- as.data.frame(mimic_demo$datetimeevents)
+d_items            <- as.data.frame(mimic_demo$d_items)
+```
+
+```{r}
+patients
+```

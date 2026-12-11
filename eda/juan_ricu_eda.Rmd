@@ -1,0 +1,302 @@
+---
+title: "MIMIC-IV v3.1 ICU Exploratory Analysis"
+author: "Juan Cortes"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+This notebook uses the full hospital and ICU datasets. The ICU cohort includes the first stay **within each hospital admission**. A patient with multiple admissions can contribute more than once.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(bigrquery)
+library(dplyr)
+library(ggplot2)
+
+project_id <- "proj-517406"
+bq_auth()
+# PhysioNet has used two naming conventions. Resolve the accessible v3.1 tables.
+dataset <- function(module, table) {
+  for (prefix in c("mimiciv_3_1_", "mimiciv_v3_1_")) {
+    name <- paste0(prefix, module)
+    if (bq_table_exists(bq_table("physionet-data", name, table))) {
+      return(paste0("physionet-data.", name))
+    }
+  }
+  stop("Check PhysioNet v3.1 BigQuery access for the ", module, " module.")
+}
+h <- dataset("hosp", "admissions")
+i <- dataset("icu", "icustays")
+query <- function(sql) {
+  sql <- gsub("{h}", h, sql, fixed = TRUE)
+  sql <- gsub("{i}", i, sql, fixed = TRUE)
+  bq_table_download(bq_project_query(project_id, sql))
+}
+```
+
+## Table inventory
+
+BigQuery metadata gives the row counts and schema without downloading entire event tables. ICU input events are in one table, and the ICU stay identifier is `stay_id`.
+
+```{r}
+inventory <- function(dataset, tables) {
+  lapply(tables, function(name) {
+    tbl <- bq_table("physionet-data", sub("^physionet-data[.]", "", dataset), name)
+    meta <- bq_table_meta(tbl)
+    fields <- bq_table_fields(tbl)
+    data.frame(table = name, rows = as.numeric(meta$numRows),
+               columns = length(fields),
+               variables = paste(names(fields), collapse = ", "))
+  }) |> bind_rows()
+}
+bind_rows(
+  inventory(h, c("patients", "admissions", "transfers", "labevents", "prescriptions",
+                 "microbiologyevents", "diagnoses_icd", "procedures_icd", "services",
+                 "d_labitems", "d_icd_diagnoses", "d_icd_procedures", "omr")),
+  inventory(i, c("icustays", "chartevents", "inputevents", "outputevents",
+                 "procedureevents", "datetimeevents", "d_items"))
+)
+```
+
+## Hospital population
+
+```{r}
+query("SELECT COUNT(DISTINCT subject_id) AS n_patients,
+              COUNTIF(gender IS NULL) AS missing_gender,
+              COUNTIF(anchor_age IS NULL) AS missing_anchor_age
+       FROM `{h}.patients`")
+gender_counts <- query("SELECT gender, COUNT(*) AS n FROM `{h}.patients` GROUP BY gender")
+type_counts <- query("SELECT admission_type, COUNT(*) AS n FROM `{h}.admissions`
+                      GROUP BY admission_type ORDER BY n DESC")
+death_counts <- query("SELECT hospital_expire_flag, COUNT(*) AS n FROM `{h}.admissions`
+                       GROUP BY hospital_expire_flag")
+gender_counts
+type_counts
+death_counts
+query("SELECT COUNT(*) AS admissions, SUM(hospital_expire_flag) AS deaths,
+              AVG(hospital_expire_flag) AS mortality_rate FROM `{h}.admissions`")
+ggplot(gender_counts, aes(gender, n)) + geom_col() + labs(y = "Patients")
+ggplot(type_counts, aes(reorder(admission_type, n), n)) + geom_col() +
+  coord_flip() + labs(x = "Admission type", y = "Admissions")
+ggplot(death_counts, aes(factor(hospital_expire_flag), n)) + geom_col() +
+  labs(x = "In-hospital death (0 = no, 1 = yes)", y = "Admissions")
+```
+
+## ICU measurements and admission-level cohort
+
+BMI uses the earliest valid ICU height and weight within the selected stay. These can be recorded at different times. This measurement definition differs from the pre-admission OMR BMI in the class query.
+
+```{r}
+query("SELECT d.itemid, d.label, COUNT(*) AS observations
+       FROM `{i}.chartevents` c JOIN `{i}.d_items` d USING (itemid)
+       WHERE REGEXP_CONTAINS(LOWER(d.label), 'height|weight')
+       GROUP BY d.itemid, d.label ORDER BY observations DESC")
+
+eda_data <- query("
+WITH first_stay AS (
+  SELECT subject_id, hadm_id, stay_id, intime, first_careunit
+  FROM `{i}.icustays`
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY hadm_id ORDER BY intime, stay_id) = 1
+), measures AS (
+  SELECT c.stay_id, c.charttime, c.storetime, c.itemid,
+         CASE WHEN c.itemid IN (226707, 226730) THEN 'height' ELSE 'weight' END AS kind,
+         CASE WHEN c.itemid = 226707 THEN c.valuenum * 0.0254
+              WHEN c.itemid = 226730 THEN c.valuenum / 100
+              WHEN c.itemid = 226531 THEN c.valuenum * 0.45359237
+              ELSE c.valuenum END AS amount
+  FROM `{i}.chartevents` c JOIN first_stay f USING (stay_id)
+  WHERE c.itemid IN (226707, 226730, 226512, 226531, 224639)
+), earliest AS (
+  SELECT * FROM measures
+  WHERE (kind = 'height' AND amount BETWEEN 1.2 AND 2.3)
+     OR (kind = 'weight' AND amount BETWEEN 30 AND 300)
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY stay_id, kind
+                             ORDER BY charttime, storetime, itemid, amount) = 1
+), paired AS (
+  SELECT stay_id, MAX(IF(kind = 'height', amount, NULL)) AS height,
+         MAX(IF(kind = 'weight', amount, NULL)) AS weight
+  FROM earliest GROUP BY stay_id
+)
+SELECT f.*, a.admittime, a.admission_type, a.hospital_expire_flag,
+       a.race, a.insurance, p.gender,
+       p.anchor_age + EXTRACT(YEAR FROM a.admittime) - p.anchor_year AS age,
+       m.height, m.weight,
+       IF(m.weight / POW(m.height, 2) BETWEEN 10 AND 80,
+          m.weight / POW(m.height, 2), NULL) AS bmi
+FROM first_stay f
+JOIN `{h}.admissions` a USING (subject_id, hadm_id)
+JOIN `{h}.patients` p USING (subject_id)
+LEFT JOIN paired m USING (stay_id)")
+stopifnot(!anyDuplicated(eda_data$hadm_id))
+glimpse(eda_data)
+summary(eda_data$age)
+ggplot(eda_data, aes(age)) + geom_histogram(binwidth = 5, color = "black") +
+  labs(x = "Approximate age at admission (years)", y = "ICU admissions")
+```
+
+Age uses anchor age and the difference between admission year and anchor year. Ages for the oldest patients are deidentified.
+
+```{r}
+# Mortality by sex
+eda_data %>%
+  group_by(gender) %>%
+  summarise(
+    n = n(),
+    deaths = sum(hospital_expire_flag == 1, na.rm = TRUE),
+    mortality = mean(hospital_expire_flag == 1, na.rm = TRUE)
+  )
+
+# Mortality by admission type
+eda_data %>%
+  group_by(admission_type) %>%
+  summarise(
+    n = n(),
+    deaths = sum(hospital_expire_flag == 1, na.rm = TRUE),
+    mortality = mean(hospital_expire_flag == 1, na.rm = TRUE)
+  )
+
+# Mortality by age group
+eda_data %>%
+  mutate(
+    age_group = ifelse(age < 65, "Under 65", "65 and older")
+  ) %>%
+  group_by(age_group) %>%
+  summarise(
+    n = n(),
+    deaths = sum(hospital_expire_flag == 1, na.rm = TRUE),
+    mortality = mean(hospital_expire_flag == 1, na.rm = TRUE)
+  )
+```
+```{r}
+# Explore measurement dictionaries
+query("SELECT itemid, label FROM `{h}.d_labitems`
+       WHERE REGEXP_CONTAINS(LOWER(label), 'creatinine|bilirubin|platelet|lactate|oxygen|pao2')
+       ORDER BY itemid")
+query("SELECT itemid, label FROM `{i}.d_items`
+       WHERE REGEXP_CONTAINS(LOWER(label), 'mean blood pressure|heart rate|respiratory rate|oxygen saturation')
+       ORDER BY itemid")
+
+# Check BMI availability
+summary(eda_data$bmi)
+
+# Percentage of ICU admissions with BMI
+mean(!is.na(eda_data$bmi)) * 100
+
+eda_data <- eda_data %>%
+  mutate(
+    bmi_category = case_when(
+      bmi < 18.5 ~ "Underweight",
+      bmi < 25 ~ "Normal",
+      bmi < 30 ~ "Overweight",
+      bmi >= 30 ~ "Obese",
+      TRUE ~ NA_character_
+    )
+  )
+
+eda_data %>%
+  count(bmi_category)
+
+eda_data %>%
+  summarise(
+    total_icu_admissions = n(),
+    bmi_available = sum(!is.na(bmi)),
+    bmi_missing = sum(is.na(bmi)),
+    percent_available = mean(!is.na(bmi)) * 100
+  )
+```
+
+```{r}
+bmi_mortality <- eda_data %>%
+  filter(!is.na(bmi_category)) %>%
+  group_by(bmi_category) %>%
+  summarise(
+    n = n(),
+    deaths = sum(hospital_expire_flag == 1, na.rm = TRUE),
+    mortality = mean(hospital_expire_flag == 1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+bmi_mortality
+
+ggplot(bmi_mortality,
+       aes(x = bmi_category, y = mortality)) +
+  geom_col() +
+  labs(
+    title = "Hospital Mortality by BMI Category",
+    x = "BMI Category",
+    y = "Hospital Mortality Rate"
+  )
+```
+
+```{r}
+eda_data %>%
+  mutate(
+    age_group = ifelse(age < 65, "Under 65", "65 and older")
+  ) %>%
+  filter(!is.na(bmi_category)) %>%
+  group_by(age_group, bmi_category) %>%
+  summarise(
+    n = n(),
+    mortality = mean(hospital_expire_flag == 1,
+                     na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = bmi_category,
+             y = mortality,
+             fill = age_group)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "BMI and Mortality by Age Group",
+    x = "BMI Category",
+    y = "Mortality Rate",
+    fill = "Age Group"
+  )
+```
+
+```{r}
+eda_data %>%
+  filter(!is.na(bmi_category)) %>%
+  group_by(gender, bmi_category) %>%
+  summarise(
+    n = n(),
+    mortality = mean(hospital_expire_flag == 1,
+                     na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = bmi_category,
+             y = mortality,
+             fill = gender)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "BMI and Mortality by Sex",
+    x = "BMI Category",
+    y = "Mortality Rate",
+    fill = "Sex"
+  )
+```
+```{r}
+eda_data %>%
+  filter(!is.na(bmi_category)) %>%
+  group_by(admission_type, bmi_category) %>%
+  summarise(
+    n = n(),
+    mortality = mean(hospital_expire_flag == 1,
+                     na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = bmi_category,
+             y = mortality,
+             fill = admission_type)) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "BMI and Mortality by Admission Type",
+    x = "BMI Category",
+    y = "Mortality Rate",
+    fill = "Admission Type"
+  )
+```
+
+
+
+
+

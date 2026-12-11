@@ -1,0 +1,45 @@
+# RStudio session and notebook caches can store query results
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+
+# macOS
+.DS_Store
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.fls
+*.fdb_latexmk
+
+# MIMIC / PhysioNet extracts. Keep these local.
+data/
+physionet.org/
+*.csv
+*.csv.gz
+*.tsv
+*.parquet
+*.fst
+*.feather
+*.rds
+*.rdata
+*.xlsx
+*.xls
+*.sqlite
+*.db
+
+# Knitr output can include downloaded rows
+*.html
+*_cache/
+*_files/
+
+# Credentials
+.env
+.env.*
+*-credentials.json
+service-account*.json
+application_default_credentials.json

@@ -1,0 +1,75 @@
+\documentclass[12pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\onehalfspacing
+
+\title{
+The Obesity Paradox – Effect Heterogeneity\\
+\large STATS - 420 Causal Inference, Fall 2026
+}
+\author{Amaeya Deshpande, Kyle Torres, Samuel Guimte, Juan Cortes}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+Obesity has been linked to numerous severe health conditions including chronic illnesses, digestive and respiratory diseases, and various cancers. Given these risks, it is widely understood that obesity equates to worse health. Although it is vastly studied that obesity increases chances of dying early, the relationship between obesity and mortality rate is far more complex. Many researchers involved with hospitalized patients have proposed a relationship contradictory to the general consensus known as the obesity paradox. The obesity paradox suggests that patients who are overweight actually have higher chances of survival while hospitalized compared to patients who are not. It is crucial to note that the paradox only applies to short-term mortality, it does not counter the idea that obesity is correlated with long term health risks and earlier deaths. Still, this notion seems counterintuitive and pushes against the widely recognized association between obesity and poor health. Thus, possible explanations for the obesity paradox must be further investigated to better understand its scope.
+
+There are several possible limitations in the observational studies which propose that hospitality survival increases for patients with obesity. First, many of these studies use body mass index (BMI), a metric calculated from a patient’s height and weight, to determine obesity in patients. This metric, along with similarly used measures, such as height-to-waist ratio, are often incomplete identifiers of a person’s true body composition and overall health. Additionally, the category of patients who do not classify as obese under these metrics includes the patients who are underweight due to severe illness progression. As a result, mortality rates appear higher for non-obese patients. But perhaps the most revealing component in explaining the obesity paradox is the prevalence of confounding variables between obesity and mortality. Age, sex, admission type, lifestyle habits, and underlying health conditions all impact both a patient’s diagnosis of obesity and their likelihood of surviving hospitalization. It is plausible that the relationship suggested by the obesity paradox is facilitated through one or more of these factors. This study aims to explore the obesity paradox by accounting for these variables through a causal inference framework rather than a direct relationship between obesity and survival.
+
+
+\section{Data and Subgroups Decisions}
+
+The Medical Information Mart for Intensive Care (MIMIC)-IV database is used for a variety of research applications to ultimately improve patient care, making it a desirable source for this causal analysis. The data consists of over 40,000 patients admitted to the emergency department or intensive care unit (ICU) at the Beth Israel Deaconess Medical Center in Boston spanning from 2008 to 2019. The database resembles a large collection of electronic health records (EHR), providing information highlighted by patient demographics and physiological measurements. Through this extensive and freely accessible database, the obesity paradox can be studied within this population of patients in hopes of revealing trends which could reflect the entire population of critical care patients.
+
+Despite the research advantages of publicly accessible medical data, it is often difficult to gather due to the patient protections under the Health Insurance Portability and Accountability Act (HIPAA). MIMIC navigates this challenge in a couple of ways. First, patient data has been deidentified by replacing identifying information with unidentifiable corresponding integers and shifting dates while maintaining consistency within individual patients. Second, the database uses a permissive access method which ensures that the data is only accessible for credentialed researchers. As a result of these procedures, as well as its data preparation and numerous applications, MIMIC-IV is a widely-used database to discover patient patterns and gather medical knowledge.
+
+The data is separated into two components: data from hospital EHR (labeled as hosp) and data from ICU stays (labeled as icu). The hosp data contains various measures and events such as patient demographics, hospitalizations, laboratory results, medications, diagnoses, and procedures. Similarly, the icu data is composed of event recordings for ICU stays such as fluid inputs, patient outputs, procedures, and other charted events. Data tables and specific variables from each of these modules are useful in the exploration of the obesity and mortality relationship through consideration of other patient characteristics.
+
+As stated previously, this investigation uses obesity as a treatment and mortality as an outcome. From the MIMIC-IV data, obesity is assigned to patients having a BMI greater than 30 and mortality is represented by the hospital expire flag variable. The subgroups to be studied and compared are distinguished by age, sex, admission type, and underlying health due to their relationships with both obesity and hospitalization survival. Age, sex, and admission type are all found under hospital admissions, whereas underlying health is measured by Charlson score, a weighted metric calculated from various comorbidities found in the database. Age and sex impact body composition and the likelihood of being diagnosed with obesity while also contributing to clinical outcomes. Admission type and underlying health are relevant to obesity because obesity is related to many other illnesses which could determine these variables. The likelihood of mortality can often be suggested by the severity of both admission type and underlying health conditions. Thus, these four variables and the subgroups they create can help observe whether or not the obesity paradox can be better explained through consideration of associated factors.
+
+\section{Exploratory Data Analysis}
+
+\section{Data Preparation, DAG, and Identification}
+
+Figure~\ref{fig:dag} summarizes the distributions of the primary variables.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{_assets/dag.png}
+\caption{Directed Acyclic Graph.}
+\label{fig:dag}
+\end{figure}
+
+
+\subsection{Estimation and Sensitivity Analysis}
+
+
+%\begin{figure}[H]
+%\centering
+%\includegraphics[width=0.48\textwidth]{_assets/tbd.png}
+%\hfill
+%\includegraphics[width=0.48\textwidth]{_assets/tbd.png}
+%\caption{tbd.}
+%\label{fig:education}
+%\end{figure}
+
+
+\section{Results}
+
+
+\end{document}
+```
