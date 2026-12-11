@@ -274,6 +274,7 @@ eda_data %>%
     fill = "Sex"
   )
 ```
+
 ```{r}
 eda_data %>%
   filter(!is.na(bmi_category)) %>%

@@ -11,6 +11,9 @@
 \usepackage{listings}
 \usepackage{xcolor}
 
+\newcommand{\reportfigure}[2]{%
+  \IfFileExists{#2}{\includegraphics[width=#1]{#2}}{%
+    \fbox{\parbox{0.8\linewidth}{\centering Missing figure: \texttt{\detokenize{#2}}}}}}
 \onehalfspacing
 
 \title{
@@ -19,6 +22,8 @@ The Obesity Paradox – Effect Heterogeneity\\
 }
 \author{Amaeya Deshpande, Kyle Torres, Samuel Guimte, Juan Cortes}
 \date{\today}
+
+\setcounter{secnumdepth}{1}
 
 \begin{document}
 
@@ -30,46 +35,92 @@ Obesity has been linked to numerous severe health conditions including chronic i
 
 There are several possible limitations in the observational studies which propose that hospitality survival increases for patients with obesity. First, many of these studies use body mass index (BMI), a metric calculated from a patient’s height and weight, to determine obesity in patients. This metric, along with similarly used measures, such as height-to-waist ratio, are often incomplete identifiers of a person’s true body composition and overall health. Additionally, the category of patients who do not classify as obese under these metrics includes the patients who are underweight due to severe illness progression. As a result, mortality rates appear higher for non-obese patients. But perhaps the most revealing component in explaining the obesity paradox is the prevalence of confounding variables between obesity and mortality. Age, sex, admission type, lifestyle habits, and underlying health conditions all impact both a patient’s diagnosis of obesity and their likelihood of surviving hospitalization. It is plausible that the relationship suggested by the obesity paradox is facilitated through one or more of these factors. This study aims to explore the obesity paradox by accounting for these variables through a causal inference framework rather than a direct relationship between obesity and survival.
 
+Traditional statistical procedures seek to identify an association between two variables of interest, whereas causal inference investigates the effect of the treatment on the outcome by evaluating what happens when the treatment is different (counterfactuals) and considering factors which affect the treatment and outcome (confounders). In this case, the treatment is obesity, which will be determined by BMI, and the outcome is mortality rate. The causal effect of obesity on survival is calculated by finding the difference in mortality given the patient had been obese and given they had not. One of these probabilities can be observed from data while the counterfactual comes from the hypothetical that the treatment was different. The obesity paradox is often supported by the average treatment effect (ATE) which is a measure of the difference in potential outcome between the two treatments averaged over the population of patients. While this may indicate that patients with obesity have higher likelihood of hospital survival, it fails to adjust for confounding bias. The ATE spans a heterogenous population which may have subgroups which are affected differently. Understanding how obesity impacts different parts of the population separately reveals far more about its causal effect on mortality contextually than the ATE. Therefore, it is paramount to address effect heterogeneity through conditional probabilities using relevant subgroups.
 
-\section{Data and Subgroups Decisions}
+The objective of this analysis is to investigate the obesity paradox through causal effects within subgroups determined by significant confounders: age, sex, admission type, and underlying health. Through different causal effect estimation methods, this analysis will reveal if the obesity paradox remains consistent through all groups of the patient population or if it is concentrated within one or few. The query of interest is the causal effect of obesity on the likelihood of hospitalized mortality and how this effect differs when adjusted for the differences in patient characteristics.
+
+\section{Data and Study Population}
+\subsection{Data Source}
 
 The Medical Information Mart for Intensive Care (MIMIC)-IV database is used for a variety of research applications to ultimately improve patient care, making it a desirable source for this causal analysis. The data consists of over 40,000 patients admitted to the emergency department or intensive care unit (ICU) at the Beth Israel Deaconess Medical Center in Boston spanning from 2008 to 2019. The database resembles a large collection of electronic health records (EHR), providing information highlighted by patient demographics and physiological measurements. Through this extensive and freely accessible database, the obesity paradox can be studied within this population of patients in hopes of revealing trends which could reflect the entire population of critical care patients.
 
-Despite the research advantages of publicly accessible medical data, it is often difficult to gather due to the patient protections under the Health Insurance Portability and Accountability Act (HIPAA). MIMIC navigates this challenge in a couple of ways. First, patient data has been deidentified by replacing identifying information with unidentifiable corresponding integers and shifting dates while maintaining consistency within individual patients. Second, the database uses a permissive access method which ensures that the data is only accessible for credentialed researchers. As a result of these procedures, as well as its data preparation and numerous applications, MIMIC-IV is a widely-used database to discover patient patterns and gather medical knowledge.
+Despite the research advantages of publicly accessible medical data, it is often difficult to gather due to the patient protections under the Health Insurance Portability and Accountability Act (HIPAA). MIMIC eidentified by replacing identifying information with unidentifiable corresponding integers and shifting dates while maintaining consistency within individual patients. Second, the database uses a permissive access method which ensures that the data is only accessible for credentialed researchers. As a result of these procedures, as well as its data preparation and numerous applications, MIMIC-IV is a widely-used database to discover patient patterns and gather medical knowledge.
 
-The data is separated into two components: data from hospital EHR (labeled as hosp) and data from ICU stays (labeled as icu). The hosp data contains various measures and events such as patient demographics, hospitalizations, laboratory results, medications, diagnoses, and procedures. Similarly, the icu data is composed of event recordings for ICU stays such as fluid inputs, patient outputs, procedures, and other charted events. Data tables and specific variables from each of these modules are useful in the exploration of the obesity and mortality relationship through consideration of other patient characteristics.
+The data is separated into two components: data from hospital EHR (labeled as \textit{hosp}) and data from ICU stays (labeled as \textit{icu}). The \textit{hosp} data contains various measures and events such as patient demographics, hospitalizations, laboratory results, medications, diagnoses, and procedures. Similarly, the \textit{icu} data is composed of event recordings for ICU stays such as fluid inputs, patient outputs, procedures, and other charted events. Data tables and specific variables from each of these modules are useful in the exploration of the obesity and mortality relationship through consideration of other patient characteristics.
+
+\subsection{Exposure, Outcome, and Subgroups}
 
 As stated previously, this investigation uses obesity as a treatment and mortality as an outcome. From the MIMIC-IV data, obesity is assigned to patients having a BMI greater than 30 and mortality is represented by the hospital expire flag variable. The subgroups to be studied and compared are distinguished by age, sex, admission type, and underlying health due to their relationships with both obesity and hospitalization survival. Age, sex, and admission type are all found under hospital admissions, whereas underlying health is measured by Charlson score, a weighted metric calculated from various comorbidities found in the database. Age and sex impact body composition and the likelihood of being diagnosed with obesity while also contributing to clinical outcomes. Admission type and underlying health are relevant to obesity because obesity is related to many other illnesses which could determine these variables. The likelihood of mortality can often be suggested by the severity of both admission type and underlying health conditions. Thus, these four variables and the subgroups they create can help observe whether or not the obesity paradox can be better explained through consideration of associated factors.
 
-\section{Exploratory Data Analysis}
+\section{Causal Model and Identification}
+\subsection{Causal Question and Directed Acyclic Graph}
 
-\section{Data Preparation, DAG, and Identification}
-
-Figure~\ref{fig:dag} summarizes the distributions of the primary variables.
+Figure~\ref{fig:dag} shows the assumed causal relationships among obesity, in-hospital mortality, and patient characteristics.
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.85\textwidth]{_assets/dag.png}
-\caption{Directed Acyclic Graph.}
+\reportfigure{0.85\textwidth}{_assets/dag.png}
+\caption{Assumed causal relationships between obesity, patient characteristics, and in-hospital mortality.}
 \label{fig:dag}
 \end{figure}
 
+(NEED to Justify DAG)
 
-\subsection{Estimation and Sensitivity Analysis}
 
 
-%\begin{figure}[H]
-%\centering
-%\includegraphics[width=0.48\textwidth]{_assets/tbd.png}
-%\hfill
-%\includegraphics[width=0.48\textwidth]{_assets/tbd.png}
-%\caption{tbd.}
-%\label{fig:education}
-%\end{figure}
+\subsection{Identification Assumptions}
+% State the adjustment set and justify exchangeability, positivity, and consistency.
+In progress
+
+\section{Causal Effect Estimation}
+\subsection{Estimation of Overall and Subgroup Effects}
+We estimated the x,z-TE and z-TE using a causal forest (R package grf with 2,000 trees). A causal forest is a collection of decision trees whose splits are chosen to separate patients with different estimated treatment effects. Each patient's effect is estimated by comparing obese and non-obese patients who end up in the same leaves across trees, meaning patients with similar covariates. Along with the treatment effects, the forest estimates the probability of obesity given X (the propensity score) and the expected outcome given X. These are combined into AIPW scores for each patient.
+
+We obtained subgroup effects by averaging the AIPW scores within each subgroup. We used \texttt{average\_treatment\_effect()} with target.sample = "treated" for the x,z-TE and target.sample = "all" for the z-TE. Additionally, we used the standard errors from the AIPW estimator to create 95\% confidence intervals for each effect. To compare two subgroups, we estimated the difference between their effects. We judged a difference meaningful only if its 95\% CI excluded 0.
+
+\subsection{Overlap Diagnostics and Sensitivity Analyses}
+
+1. Overlap: We examined the distribution of estimated propensity scores to see whether comparable obese and non-obese patients existed across covariate profiles. To estimate the effect of obesity, the causal forest compares each obese patient with non-obese patients who are similar in age, sex, admission type, and comorbidity. In our data, the propensity scores had a roughly bell-shaped distribution ranging from 0.08 to 0.73. No patient's covariates guaranteed (1) or ruled out obesity (0), so every obese patient had comparable non-obese patients.
+
+\begin{figure}[H]
+\centering
+\reportfigure{0.85\textwidth}{_assets/prob_obesity_given_x.png}
+\caption{Distribution of estimated probabilities of obesity given patient characteristics.}
+\label{fig:overlap}
+\end{figure}
+
+2. Comparison of x,z-TE and z-TE: We compared the x,z-TE with the z-TE in each subgroup to see whether conclusions depend on the population targeted. Comparison of x,z-TE and z-TE:
+Almost every subgroup showed a protective association of around 1–3\%. No subgroup showed obesity clearly associated with higher mortality. The x,z-TE and z-TE were nearly identical in every subgroup, so the effect among obese patients closely matched the effect averaged over everyone in the subgroup. Our conclusions therefore don't depend on whether x,z-TE or z-TE is used.
+
+3. E-values by subgroup: We calculated E-values within each subgroup for both the x,z-TE and z-TE to gauge the required strength of an unobserved confounder to explain away the estimated protective association in that subgroup between obesity and mortality. E-values by subgroup:
+Unobserved confounding is a common culprit behind gaps between associations estimated from observational data and the true casual effect. It arises when a variable influences both the treatment and the outcome but is absent from the analysis, either because it was deemed unnecessary to adjust for or because it was never hypothesized in the first place. In either case, the adjustment sent no longer blocks all back-door paths, and the resulting estimate may be biased. To address these concerns, risk ratios and resulting E-values were estimated within each subgroup using cross-fitted XGBoost models to gauge how strongly an unobserved confounder would need to be associated with both obesity and in-hospital mortality to fully explain away their protective association. 
 
 
 \section{Results}
+The cohort used for our analysis included 20,253 patients. Of these, 7,291 (36\%) were obese and 1,995 (9.9\%) died in hospital.
 
+\subsection{Overall Effects}
+Among obese patients, obesity was associated with an absolute reduction in in-hospital mortality of 1.7\% (ETT = $-0.017$). Relative to the cohort's mortality of about 10\%, that is roughly a 17\% relative reduction. The effect averaged over all patients was similar (ATE = $-0.015$). Both estimates are consistent with the obesity paradox for this cohort.
+
+\subsection{Subgroup Effects}
+The clearest variation was by admission type. The association was close to zero for elective admissions (x,z-TE = $-0.005$) and clearly protective for emergency admissions (x,z-TE = $-0.020$). The effect of obesity was 1.5\% more protective in emergency than in elective admissions for the x,z-TE (difference = $-0.0151$, 95\% CI [-0.03, $\sim 0$]). It was 1.3\% more protective for the z-TE (difference = $-0.0127$, 95\% CI [ -0.029, $\sim 0$], including 0). This suggests the obesity paradox may hold more in emergency admissions, but the evidence is not conclusive.
+
+\begin{figure}[H]
+\centering
+\reportfigure{0.85\textwidth}{_assets/effect_obesity_on_inhosp_death.png}
+\caption{Estimated effects of obesity on in-hospital mortality.}
+\label{fig:inhospdeath}
+\end{figure}
+
+\textit{The remaining results consider the x,z-TE.} The association was larger in magnitude in women ($-0.023$) than in men ($-0.012$). However, the difference ($-0.012$, 95\% CI [-0.028, 0.0047]) included 0, so there wasn’t clear evidence that the effect differs by sex. Across age groups, the association was strongest at ages 65–79 ($-0.026$) and close to zero at 80+. The 80+ estimate was very imprecise, however, because few patients over 80 are obese. Across Charlson categories, the association became more protective as comorbidity increased ($-0.011$ at 0–2 to $-0.028$ at 9+), but the confidence intervals widened considerably, so this trend is uncertain.
+
+In the unobserved confounding sensitivity analysis, the x,z-TE and z-TE were nearly identical in every subgroup. E-values ranged from 1.41 (age 80+) to 2.63 (Charlson 0-2). The least robust subgroups (age 80+, elective admissions, Charlson 9+) were those with no statistically significant effect. Among subgroups with a significant effect, the smallest E-value was about 1.55 (men and Charlson 3-5).
+
+
+\section{Conclusion}
+After adjusting for observed confounders, obesity was associated with modestly lower in-hospital mortality among ICU patients, about 1.5–2\% overall. The association seemed to be consistent across sex, age, and comorbidity subgroups. There was some evidence of variation in the admission type subgroup, where emergency admissions had a decently higher protective effect than elective admissions; however, the evidence for this was inconclusive. Overall, the heterogeneity we found was modest, as most differences between subgroups could not be distinguished from chance. However, an unobserved confounder associated with both obesity and mortality by a risk ratio of about 1.55, such as illness-related weight loss, could explain away the protective association, suggesting that the obesity paradox may have an explanation that lies beyond the variables analyzed here.
+
+\section{Limitations}
+In progress
 
 \end{document}
-```
