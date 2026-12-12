@@ -1,0 +1,505 @@
+---
+title: "sam_stats420_final_project"
+output: html_document
+date: "2026-12-09"
+---
+
+# Setup and SQL query
+```{r}
+library(data.table)
+library(bigrquery)
+library(dplyr)
+library(grf)
+library(tidyverse)
+library(xgboost)
+```
+
+
+```{r}
+# CHANGE THIS TO MATCH GOOGLE BIGQUERY PROJECT ID
+project_id <- "proj-517406"
+
+sql_query <- "
+
+-- Pull BMI data from omr table, including both BMI and BMI (kg/m2). If there
+-- are duplicates, keep BMI (kg/m2) and latest sequence number (most recnent) 
+WITH bmi_dedup AS (
+  SELECT
+    subject_id,
+    chartdate,
+    SAFE_CAST(result_value AS FLOAT64) AS bmi
+  FROM `physionet-data.mimiciv_3_1_hosp.omr`
+  WHERE result_name IN ('BMI', 'BMI (kg/m2)')
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY subject_id, chartdate
+    ORDER BY CASE WHEN result_name = 'BMI (kg/m2)' THEN 1 ELSE 2 END,
+             seq_num DESC
+  ) = 1
+),
+
+-- Apply the BMI restriction after choosing one value per day
+bmi_data AS (
+  SELECT *
+  FROM bmi_dedup
+  WHERE bmi > 18.5 -- exclude underweight patients
+    AND bmi <= 80  -- exclude potential typos
+),
+
+-- Each patient's first ICU stay
+first_icu AS (
+  SELECT *
+  FROM `physionet-data.mimiciv_3_1_icu.icustays`
+  WHERE TRUE
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY subject_id ORDER BY intime) = 1
+),
+
+-- Most recent BMI from 0 to 365 days before hospital admission
+closest_bmi AS (
+  SELECT
+    fi.stay_id,
+    b.bmi,
+    DATE_DIFF(DATE(adm.admittime), b.chartdate, DAY) AS bmi_days_before_admit
+  FROM first_icu fi
+  JOIN `physionet-data.mimiciv_3_1_hosp.admissions` adm
+    ON fi.hadm_id = adm.hadm_id
+  JOIN bmi_data b
+    ON fi.subject_id = b.subject_id
+  WHERE DATE_DIFF(DATE(adm.admittime), b.chartdate, DAY) BETWEEN 0 AND 365
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY fi.stay_id
+    ORDER BY DATE_DIFF(DATE(adm.admittime), b.chartdate, DAY)
+  ) = 1
+)
+
+SELECT
+  fi.subject_id,
+  fi.hadm_id,
+  fi.stay_id,
+  cb.bmi_days_before_admit,
+
+  -- treatment
+  cb.bmi,
+
+  -- outcome: in-hospital death
+  adm.hospital_expire_flag AS death,
+
+  -- subgroups
+  ag.age,
+  pat.gender,
+  adm.race,
+  adm.insurance,
+  adm.admission_type,
+  fi.first_careunit AS icu_type,
+  ch.charlson_comorbidity_index,
+  aps.apsiii AS illness_severity_apsiii
+
+FROM first_icu fi
+JOIN `physionet-data.mimiciv_3_1_hosp.admissions` adm
+  ON fi.hadm_id = adm.hadm_id
+JOIN `physionet-data.mimiciv_3_1_hosp.patients` pat
+  ON fi.subject_id = pat.subject_id
+JOIN closest_bmi cb                       
+  ON fi.stay_id = cb.stay_id
+LEFT JOIN `physionet-data.mimiciv_3_1_derived.age` ag
+  ON fi.hadm_id = ag.hadm_id
+LEFT JOIN `physionet-data.mimiciv_3_1_derived.charlson` ch
+  ON fi.hadm_id = ch.hadm_id
+LEFT JOIN `physionet-data.mimiciv_3_1_derived.apsiii` aps
+  ON fi.stay_id = aps.stay_id
+"
+
+# Run the query and download into an R dataframe
+query_job <- bq_project_query(project_id, sql_query)
+mimic_bmi_df <- bq_table_download(query_job)
+
+# Inspect the loaded dataframe
+glimpse(mimic_bmi_df)
+```
+
+
+
+
+# x,z-Total Effect
+```{r}
+# Data preparation
+df <- mimic_bmi_df %>%
+  mutate(
+    # Treatment: obese (BMI >= 30) vs not obese (BMI 18.5-29.9)
+    obesity = as.integer(bmi >= 30),
+
+    # Subgroup variables (z)
+    gender = as.factor(gender),
+    age_grp = cut(age, breaks = c(-Inf, 50, 65, 80, Inf), right = FALSE,
+                  labels = c("<50", "50-64", "65-79", "80+")),
+    adm_grp = case_when(
+      admission_type %in% c("ELECTIVE", "SURGICAL SAME DAY ADMISSION") ~ "Elective",
+      admission_type %in% c("EW EMER.", "DIRECT EMER.", "URGENT")      ~ "Emergency",
+      TRUE                                                             ~ "Other"
+    ),
+    charlson_grp = cut(charlson_comorbidity_index,
+                   breaks = c(-Inf, 2, 5, 8, Inf),
+                   labels = c("0-2", "3-5", "6-8", "9+"))
+  )
+
+# X = every variable that could affect both obesity and death (confounders).
+X <- model.matrix(
+  ~ age + gender + adm_grp + charlson_comorbidity_index,
+  data = model.frame(~ age + gender + adm_grp + charlson_comorbidity_index,
+                     data = df, na.action = na.pass)
+)[, -1] # drop intercept column
+
+Y <- df$death # outcome
+W <- df$obesity # treatment
+
+# Fit causal forest
+cf <- causal_forest(X, Y, W, num.trees = 2000, seed = 2026)
+
+# W.hat = each patient's predicted probability of being obese, given X.
+hist(cf$W.hat, breaks = 50, main = "Probability of obesity given X",
+     xlab = "Propensity score")
+
+# Overall effects (no subgroups)
+average_treatment_effect(cf, target.sample = "all")      # TE
+average_treatment_effect(cf, target.sample = "treated")  # ETT (X = obese)
+
+# x,z-Total Effect for each subgroup 
+xz_te <- function(z, z_name) {
+  map_dfr(levels(factor(z)), function(level) {
+    in_group <- !is.na(z) & z == level
+    est <- average_treatment_effect(cf,
+                                    target.sample = "treated",  # X = obese
+                                    subset = in_group) # Z = z
+    tibble(
+      subgroup = z_name,
+      level    = level,
+      n        = sum(in_group),
+      n_obese  = sum(in_group & W == 1),
+      effect   = est[["estimate"]],
+      se       = est[["std.err"]],
+      lower    = effect - 1.96 * se,
+      upper    = effect + 1.96 * se
+    )
+  })
+}
+
+results <- bind_rows(
+  xz_te(df$gender, "Gender"),
+  xz_te(df$age_grp, "Age"),
+  xz_te(df$adm_grp, "Admission type"),
+  xz_te(df$charlson_grp, "Charlson comorbidity")
+)
+
+print(results, n = Inf)
+
+# Plot of effect of obesity on different subgroups
+ggplot(results, aes(x = effect, y = fct_rev(level), xmin = lower, xmax = upper)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange() +
+  facet_grid(subgroup ~ ., scales = "free_y", space = "free_y") +
+  labs(x = "Effect of obesity on in-hospital death among obese patients\n(< 0 = obesity paradox)",
+       y = NULL)
+
+# Compare two subgroups directly
+compare <- function(subgroup_name, level_a, level_b) {
+  a <- filter(results, subgroup == subgroup_name, level == level_a)
+  b <- filter(results, subgroup == subgroup_name, level == level_b)
+  diff <- a$effect - b$effect
+  se   <- sqrt(a$se^2 + b$se^2)
+  tibble(comparison = paste(level_a, "vs", level_b),
+         difference = diff, lower = diff - 1.96 * se, upper = diff + 1.96 * se)
+}
+
+compare("Gender", "F", "M")
+compare("Age", "80+", "<50")
+compare("Admission type", "Emergency", "Elective")
+compare("Charlson comorbidity", "0-2", "9+")
+```
+
+
+Counterfactuals Structural Basis Expansion:
+$$\sum_u[\mathbf{Y}_{X=x_1}(\mathbf{u}) - \mathbf{Y}_{X=x_0}(\mathbf{u})] \times P(\mathbf{u} \mid \mathbf{E} = \mathbf{e})$$
+For x,z-TE:
+$$\sum_u[\mathbf{Y}_{X=x_1}(\mathbf{u}) - \mathbf{Y}_{X=x_0}(\mathbf{u})] \times P(\mathbf{u} \mid X=x, Z=z)$$
+For example using X=obese and Z=female:
+$$\sum_u[\mathbf{Y}_{X=x_1}(\mathbf{u}) - \mathbf{Y}_{X=x_0}(\mathbf{u})] \times P(\mathbf{u} \mid X=obese, Z=female)$$
+which can be interpreted as the following:
+Among women who are obese, how much higher or lower is their risk of death than it would have been if they were not obese?
+
+
+# Comparing x,z-Total Effect with z-Total Effect
+```{r}
+# target differentiates z-TE from x,z-TE (similar to ATE vs ETT)
+# target = "treated" -> x,z-TE (obese patients in subgroup z)
+# target = "all" -> z-TE   (all patients in subgroup z)
+subgroup_te <- function(z, z_name, target) {
+  map_dfr(levels(factor(z)), function(level) {
+    in_group <- !is.na(z) & z == level
+    est <- average_treatment_effect(cf, target.sample = target, subset = in_group)
+    tibble(
+      estimand = if (target == "treated") "x,z-TE (obese only)" else "z-TE (everyone)",
+      subgroup = z_name,
+      level    = level,
+      n        = sum(in_group),
+      n_obese  = sum(in_group & W == 1),
+      effect   = est[["estimate"]],
+      se       = est[["std.err"]],
+      lower    = effect - 1.96 * se,
+      upper    = effect + 1.96 * se
+    )
+  })
+}
+
+run_all <- function(target) {
+  bind_rows(
+    subgroup_te(df$gender, "Gender", target),
+    subgroup_te(df$age_grp, "Age", target),
+    subgroup_te(df$adm_grp, "Admission type", target),
+    subgroup_te(df$charlson_grp, "Charlson comorbidity", target)
+  )
+}
+
+results <- bind_rows(run_all("treated"), run_all("all"))
+print(results, n = Inf)
+
+# Plot both targets side by side
+ggplot(results, aes(x = effect, y = fct_rev(level), xmin = lower, xmax = upper,
+                    colour = estimand)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(position = position_dodge(width = 0.5)) +
+  facet_grid(subgroup ~ ., scales = "free_y", space = "free_y") +
+  labs(x = "Effect of obesity on in-hospital death (< 0 = paradox)",
+       y = NULL, colour = NULL) +
+  theme(legend.position = "bottom")
+
+# compare() now needs to know which target to use
+compare <- function(est_name, subgroup_name, level_a, level_b) {
+  a <- filter(results, estimand == est_name, subgroup == subgroup_name, level == level_a)
+  b <- filter(results, estimand == est_name, subgroup == subgroup_name, level == level_b)
+  diff <- a$effect - b$effect
+  se   <- sqrt(a$se^2 + b$se^2)
+  tibble(estimand = est_name, comparison = paste(level_a, "vs", level_b),
+         difference = diff, lower = diff - 1.96 * se, upper = diff + 1.96 * se)
+}
+
+bind_rows(
+  compare("x,z-TE (obese only)", "Gender", "F", "M"),
+  compare("z-TE (everyone)", "Gender", "F", "M")
+)
+
+bind_rows(
+  compare("x,z-TE (obese only)", "Admission type", "Emergency", "Elective"),
+  compare("z-TE (everyone)", "Admission type", "Emergency", "Elective")
+)
+```
+```{r}
+results
+```
+
+For z-TE:
+$$\sum_u[\mathbf{Y}_{X=x_1}(\mathbf{u}) - \mathbf{Y}_{X=x_0}(\mathbf{u})] \times P(\mathbf{u} \mid Z=z)$$
+For example, using z=female,
+Among all women in the cohort, how much would risk of death change if all of them were obese, compared with none of them?
+
+
+# Sensitivity across Subgroups
+
+## Setup and Fitting
+
+```{r}
+set.seed(77)
+
+# Impute missing data and preprocess confounders
+op <- data.table(
+  Y         = df$death,
+  X         = df$obesity,
+  age       = fifelse(is.na(df$age), 65, df$age),
+  charlson  = fifelse(is.na(df$charlson_comorbidity_index), 0, df$charlson_comorbidity_index),
+  female    = as.integer(df$gender == "F"),
+  adm_emerg = as.integer(df$adm_grp == "Emergency"),
+  adm_other = as.integer(df$adm_grp == "Other")
+)
+
+z_bin <- setdiff(names(op), c("Y", "X", "age", "charlson"))
+
+x_nm <- "X"
+y_nm <- "Y"
+k <- 5L
+
+# Train XGBoost model function
+fit_xgb <- function(df, y) {
+  dtrain <- xgb.DMatrix(as.matrix(df), label = y)
+  xgb.train(
+    params = list(
+      objective = "binary:logistic", 
+      eval_metric = "logloss",
+      eta = 0.05, 
+      max_depth = 3, 
+      nthread = 2
+    ),
+    data = dtrain, 
+    nrounds = 150, 
+    verbose = 0
+  )
+}
+
+# Make predictions function
+predict_xgb <- function(model, newdata, intervention = NULL, X = "X") {
+  d <- copy(newdata)
+  if (!is.null(intervention)) d[, (X) := intervention]
+  predict(model, as.matrix(d))
+}
+
+# E-value function
+e_value_fn <- function(rr) {
+  rr <- ifelse(rr < 1, 1 / rr, rr)
+  rr + sqrt(rr * (rr - 1))
+}
+```
+
+```{r}
+# Folds
+fold_id  <- sample(rep(seq_len(k), length.out = nrow(op)))
+df_y_all <- op[, setdiff(names(op), y_nm), with = FALSE]
+y_all    <- op[[y_nm]]
+
+s_y_x1 <- 0
+s_y_x0 <- 0
+n_tot  <- 0L
+
+s_z1_x1   <- setNames(numeric(length(z_bin)), z_bin)
+s_z1_x0   <- setNames(numeric(length(z_bin)), z_bin)
+s_z0_x1   <- setNames(numeric(length(z_bin)), z_bin)
+s_z0_x0   <- setNames(numeric(length(z_bin)), z_bin)
+s_y_x1_z1 <- setNames(numeric(length(z_bin)), z_bin)
+s_y_x1_z0 <- setNames(numeric(length(z_bin)), z_bin)
+s_y_x0_z1 <- setNames(numeric(length(z_bin)), z_bin)
+s_y_x0_z0 <- setNames(numeric(length(z_bin)), z_bin)
+
+# Patient predictions
+p_x1_all <- numeric(nrow(op))
+p_x0_all <- numeric(nrow(op))
+
+for (fold in seq_len(k)) {
+  idx_test  <- which(fold_id == fold)
+  idx_train <- which(fold_id != fold)
+  n_tot <- n_tot + length(idx_test)
+
+  outcome_model <- fit_xgb(df_y_all[idx_train], y_all[idx_train])
+  outcome_test  <- copy(df_y_all[idx_test])
+
+  p_x1 <- predict_xgb(outcome_model, outcome_test, intervention = 1L)
+  p_x0 <- predict_xgb(outcome_model, outcome_test, intervention = 0L)
+  s_y_x1 <- s_y_x1 + sum(p_x1)
+  s_y_x0 <- s_y_x0 + sum(p_x0)
+  p_x1_all[idx_test] <- p_x1 
+  p_x0_all[idx_test] <- p_x0
+
+  for (zj in z_bin) {
+    selection_vars  <- setdiff(names(op), c(y_nm, zj))
+    selection_data  <- op[, ..selection_vars]
+    selection_model <- fit_xgb(selection_data[idx_train], op[[zj]][idx_train])
+    selection_test  <- copy(selection_data[idx_test])
+
+    q1 <- predict_xgb(selection_model, selection_test, intervention = 1L)
+    q0 <- predict_xgb(selection_model, selection_test, intervention = 0L)
+    s_z1_x1[zj] <- s_z1_x1[zj] + sum(q1)
+    s_z1_x0[zj] <- s_z1_x0[zj] + sum(q0)
+    s_z0_x1[zj] <- s_z0_x1[zj] + sum(1 - q1)
+    s_z0_x0[zj] <- s_z0_x0[zj] + sum(1 - q0)
+
+    d1 <- copy(outcome_test)
+    d0 <- copy(outcome_test)
+    d1[, c("X", zj) := list(1L, 1L)]
+    d0[, c("X", zj) := list(1L, 0L)]
+    s_y_x1_z1[zj] <- s_y_x1_z1[zj] + sum(predict_xgb(outcome_model, d1))
+    s_y_x1_z0[zj] <- s_y_x1_z0[zj] + sum(predict_xgb(outcome_model, d0))
+
+    d1[, X := 0L]
+    d0[, X := 0L]
+    s_y_x0_z1[zj] <- s_y_x0_z1[zj] + sum(predict_xgb(outcome_model, d1))
+    s_y_x0_z0[zj] <- s_y_x0_z0[zj] + sum(predict_xgb(outcome_model, d0))
+  }
+}
+```
+
+## TRR and E-Value
+
+```{r}
+risk_x1 <- s_y_x1 / n_tot
+risk_x0 <- s_y_x0 / n_tot
+trr     <- risk_x1 / risk_x0
+e_value <- e_value_fn(trr)
+
+data.frame(
+  Quantity = c("P(Y=1 | do(X=1))", "P(Y=1 | do(X=0))", "TRR", "E-value"),
+  Estimate = c(sprintf("%.2f%%", 100 * risk_x1), 
+               sprintf("%.2f%%", 100 * risk_x0),
+               sprintf("%.2f", trr), 
+               sprintf("%.2f", e_value))
+)
+```
+
+## LOCO Benchmarks
+
+```{r}
+loco <- rbindlist(
+  lapply(z_bin, function(zj) {
+    rr1   <- s_z1_x1[zj] / s_z1_x0[zj]     
+    rr0   <- s_z0_x1[zj] / s_z0_x0[zj]     
+    rr_xz <- max(rr1, rr0)
+  
+    rr_x1 <- s_y_x1_z1[zj] / s_y_x1_z0[zj]
+    rr_x0 <- s_y_x0_z1[zj] / s_y_x0_z0[zj]
+    rr_yz <- max(rr_x1, rr_x0, 1 / rr_x1, 1 / rr_x0)
+  
+    inverse_bias <- (rr_xz + rr_yz - 1) / (rr_xz * rr_yz)
+  
+    adjusted <- if (trr >= 1) trr * inverse_bias else trr / inverse_bias
+  
+    data.table(
+      hidden_covariate = zj, 
+      rr_xz = rr_xz, 
+      rr_zy = rr_yz,
+      adjusted_bound = adjusted,
+      crosses_1 = if (trr >= 1) adjusted < 1 else adjusted > 1)
+  })
+)
+
+loco[order(rr_xz, decreasing = TRUE)]
+```
+
+## E-Values by Subgroup
+
+```{r}
+subgroups <- list(
+  "Gender" = df$gender,
+  "Age" = df$age_grp,
+  "Admission type" = df$adm_grp,
+  "Charlson comorbidity" = df$charlson_grp
+)
+
+subgroup_evalues <- rbindlist(
+  lapply(names(subgroups), function(z_name) {
+    z <- subgroups[[z_name]]
+    rbindlist(lapply(levels(factor(z)), function(level) {
+      in_group <- !is.na(z) & z == level
+      rbindlist(lapply(c("z-TE (everyone)", "x,z-TE (obese only)"), function(est) {
+        rows <- if (est == "z-TE (everyone)") in_group else in_group & op$X == 1
+        r1 <- mean(p_x1_all[rows]); r0 <- mean(p_x0_all[rows])
+        data.table(
+          estimand = est, 
+          subgroup = z_name, 
+          level = level, 
+          n = sum(rows),
+          risk_x1 = r1, 
+          risk_x0 = r0, 
+          rd = r1 - r0, 
+          rr = r1 / r0,
+          e_value = e_value_fn(r1 / r0)
+        )
+      }))
+    }))
+}))
+
+subgroup_evalues
+```

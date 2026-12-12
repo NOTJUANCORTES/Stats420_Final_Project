@@ -1,0 +1,124 @@
+---
+title: "stats420_final_project"
+output: html_document
+date: "2026-12-09"
+---
+
+```{r}
+library(bigrquery)
+library(dplyr)
+library(grf)
+```
+
+
+```{r}
+# CHANGE THIS TO MATCH GOOGLE BIGQUERY PROJECT ID
+project_id <- "physionet-data-517203"
+
+# SQL query joining ICU stays, demographics, OMR (for BMI), and APS-III (for illness severity)
+sql_query <- "
+WITH bmi_data AS (
+  SELECT 
+    subject_id,
+    SAFE_CAST(result_value AS FLOAT64) AS bmi,
+    chartdate
+  FROM `physionet-data.mimiciv_3_1_hosp.omr`
+  WHERE result_name = 'BMI (kg/m2)'
+    AND SAFE_CAST(result_value AS FLOAT64) BETWEEN 10 AND 100
+),
+
+closest_bmi AS (
+  SELECT 
+    adm.hadm_id,
+    b.bmi,
+    ROW_NUMBER() OVER(
+      PARTITION BY adm.hadm_id 
+      ORDER BY ABS(DATE_DIFF(DATE(adm.admittime), b.chartdate, DAY)) ASC
+    ) AS rn
+  FROM `physionet-data.mimiciv_3_1_hosp.admissions` adm
+  INNER JOIN bmi_data b
+    ON adm.subject_id = b.subject_id
+  WHERE DATE_DIFF(DATE(adm.admittime), b.chartdate, DAY) BETWEEN -7 AND 365
+)
+
+SELECT 
+  icu.subject_id,
+  icu.hadm_id,
+  icu.stay_id,
+  cb.bmi,
+  adm.hospital_expire_flag AS death,
+  pat.anchor_age AS age,
+  pat.gender AS sex,
+  adm.admission_type,
+  icu.first_careunit AS icu_type,
+  aps.apsiii AS illness_severity_apsiii
+FROM `physionet-data.mimiciv_3_1_icu.icustays` icu
+INNER JOIN `physionet-data.mimiciv_3_1_hosp.admissions` adm
+  ON icu.hadm_id = adm.hadm_id
+INNER JOIN `physionet-data.mimiciv_3_1_hosp.patients` pat
+  ON icu.subject_id = pat.subject_id
+INNER JOIN closest_bmi cb
+  ON icu.hadm_id = cb.hadm_id AND cb.rn = 1
+LEFT JOIN `physionet-data.mimiciv_3_1_derived.apsiii` aps
+  ON icu.stay_id = aps.stay_id
+QUALIFY ROW_NUMBER() OVER(PARTITION BY icu.subject_id ORDER BY icu.intime ASC) = 1
+"
+
+# Run the query and download into an R dataframe
+query_job <- bq_project_query(project_id, sql_query)
+mimic_bmi_df <- bq_table_download(query_job)
+
+# Inspect the loaded dataframe
+glimpse(mimic_bmi_df)
+```
+
+```{r}
+mimic_bmi_sex_df <- mimic_bmi_df %>%
+  mutate(
+    obesity = case_when(
+      bmi < 30 ~ 0,
+      bmi >= 30 ~ 1
+    )
+  ) %>%
+  select(obesity, death, sex)
+```
+
+```{r}
+bmi_forest <- causal_forest(
+  X = model.matrix(~ sex, data = mimic_bmi_sex_df),
+  Y = mimic_bmi_sex_df$death,
+  W = mimic_bmi_sex_df$obesity,
+  num.trees = 1000,
+  seed = 2026
+)
+
+# Predict CATEs
+mimic_bmi_sex_df <- mimic_bmi_sex_df %>%
+  mutate(cate = predict(bmi_forest)$predictions)
+
+# Compare Average Treatment Effect (ATE) and CATEs across Sex subgroups
+average_treatment_effect(bmi_forest, target.sample = "all")
+
+# Subgroup CATEs by sex (using doubly robust AIPW scores for valid inference)
+ate_female <- average_treatment_effect(
+  bmi_forest, 
+  subset = (mimic_bmi_sex_df$sex == "F")
+)
+
+ate_male <- average_treatment_effect(
+  bmi_forest, 
+  subset = (mimic_bmi_sex_df$sex == "M")
+)
+
+print(list(Female_ATE = ate_female, Male_ATE = ate_male))
+
+# Simple mean of predicted CATEs by sex
+mimic_bmi_sex_df %>%
+  group_by(sex) %>%
+  summarise(
+    n = n(),
+    mean_cate = mean(cate),
+    sd_cate = sd(cate)
+  )
+```
+
